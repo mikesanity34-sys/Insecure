@@ -1,0 +1,58 @@
+name: Build HL Insecure APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Extract ZIP (or download source) and patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob nocaseglob
+          for z in *.zip; do unzip -qo "$z" -d unzipped; done
+          SRC=""
+          if [ -d unzipped ]; then
+            f=$(find unzipped -name mod_options.txt -print -quit)
+            [ -n "$f" ] || { echo "ZIP has no hlsdk-portable source (mod_options.txt)"; exit 1; }
+            SRC=$(dirname "$f")
+            mv "$SRC" src
+          else
+            git clone --depth 1 -b insecure --recurse-submodules https://github.com/FWGS/hlsdk-portable src
+          fi
+          if [ ! -f src/freevgui/CMakeLists.txt ] && [ -z "$(ls -A src/freevgui 2>/dev/null)" ]; then
+            git clone --depth 1 https://github.com/FWGS/freevgui src/freevgui
+          fi
+          grep -q '^GAMEDIR=insecure' src/mod_options.txt || { echo "This source is not the insecure branch"; exit 1; }
+          cd src/android
+          sed -i 's/android:value="valve"/android:value="insecure"/; s/android:label="hlsdk-portable"/android:label="HL Insecure"/' app/src/main/AndroidManifest.xml
+          sed -i 's/"gamedir", "valve"/"gamedir", "insecure"/' app/src/main/java/su/xash/hlsdk/MainActivity.java
+          sed -i "s/applicationId 'com.example.hlsdk'/applicationId 'su.xash.hlsdk.insecure'/; s/'-DPOLLY=ON'/'-DPOLLY=ON', '-DCMAKE_BUILD_TYPE=Release'/" app/build.gradle
+          J=app/src/main/java/su/xash/hlsdk/MainActivity.java
+          grep -q '"argv"' $J || sed -i 's/\.putExtra("gamedir", "insecure")/&\n                .putExtra("argv", "-dev 2 -log")/' $J
+          grep -q -- '"-dev 2 -log"' $J
+
+      - name: Install Android tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "ndk;26.1.10909125" "cmake;3.22.1"
+
+      - name: Build APK
+        working-directory: src/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hl-insecure-apk
+          path: src/android/app/build/outputs/apk/debug/*.apk
